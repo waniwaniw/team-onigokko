@@ -1,0 +1,315 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#172554">
+  <title>チーム鬼ごっこ</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <style>
+    :root { font-family: system-ui, -apple-system, sans-serif; color:#172033; background:#f3f6fb; }
+    * { box-sizing:border-box }
+    body { margin:0; }
+    header { background:#172554; color:white; padding:16px; text-align:center; }
+    h1 { font-size:1.35rem; margin:0; }
+    main { max-width:760px; margin:auto; padding:14px; }
+    .panel { background:white; border-radius:16px; padding:16px; margin:12px 0; box-shadow:0 2px 10px #10204012; }
+    label { display:block; font-weight:700; margin:12px 0 6px; }
+    input { width:100%; font:inherit; font-size:1.1rem; padding:14px; border:1px solid #cbd5e1; border-radius:12px; }
+    button { font:inherit; font-weight:750; font-size:1.05rem; min-height:54px; padding:12px 16px; border:0; border-radius:13px; background:#1d4ed8; color:white; width:100%; margin-top:10px; }
+    button.secondary { background:#475569; }
+    button.danger { background:#b91c1c; }
+    button:disabled { opacity:.5; }
+    .roles { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+    .roles button { background:#64748b; }
+    .roles button.selected { background:#0f766e; outline:3px solid #99f6e4; }
+    #map { height:48vh; min-height:300px; border-radius:14px; overflow:hidden; }
+    .muted { color:#64748b; font-size:.9rem; line-height:1.5; }
+    .big { font-size:1.35rem; font-weight:800; text-align:center; }
+    .pill { display:inline-block; background:#e0f2fe; color:#075985; border-radius:99px; padding:5px 10px; font-weight:700; }
+    #game { display:none; }
+    #status { white-space:pre-wrap; }
+    .player { padding:9px 0; border-bottom:1px solid #e2e8f0; }
+    footer { text-align:center; color:#64748b; padding:16px; font-size:.8rem; }
+  </style>
+</head>
+<body>
+<header><h1>チーム鬼ごっこ</h1></header>
+<main>
+  <section id="join" class="panel">
+    <h2>Firebase接続設定（初回のみ）</h2>
+    <p class="muted">Firebase Consoleの「プロジェクトの設定」→「マイアプリ」→「SDK の設定と構成」から、表示された firebaseConfig の中身をコピーして貼り付けてください。この設定はこのスマホのブラウザ内に保存されます。</p>
+    <label for="firebaseJson">firebaseConfig（JSON）</label>
+    <textarea id="firebaseJson" rows="6" style="width:100%;font:14px ui-monospace,monospace;padding:12px;border:1px solid #cbd5e1;border-radius:12px" placeholder='{"apiKey":"...","authDomain":"...","projectId":"...","appId":"..."}'></textarea>
+    <button id="saveConfigBtn" type="button" class="secondary">Firebase設定を保存</button>
+    <p id="configStatus" class="muted">Firebase設定：未設定</p>
+    <hr style="border:0;border-top:1px solid #e2e8f0;margin:18px 0">
+    <h2>ゲームに参加</h2>
+    <label for="playerName">プレイヤー名</label>
+    <input id="playerName" maxlength="16" placeholder="例：はる">
+    <label for="roomId">ルームID（合言葉）</label>
+    <input id="roomId" maxlength="24" placeholder="例：PARK2026">
+    <label>チーム</label>
+    <div class="roles">
+      <button type="button" id="hunterBtn" class="selected">鬼（ハンター）</button>
+      <button type="button" id="runnerBtn">逃走者</button>
+    </div>
+    <button id="joinBtn">ゲームに参加する</button>
+    <p class="muted">位置共有は任意です。逃走者が共有をオンにした場合のみ、他の逃走者に約100m単位の位置が表示されます。鬼には逃走者の位置は表示されません。</p>
+    <p class="muted">必ず保護者・主催者の許可を得た安全な場所で遊び、道路・駐車場・立入禁止区域では遊ばないでください。</p>
+  </section>
+
+  <section id="game">
+    <div class="panel">
+      <div class="big" id="timer">次のイベントまで 03:00</div>
+      <p><span class="pill" id="rolePill"></span> <span id="who"></span></p>
+      <p id="status" class="muted">接続中…</p>
+      <button id="shareBtn" class="secondary" style="display:none">逃走者同士の位置共有を開始</button>
+      <p id="shareNote" class="muted"></p>
+      <button id="outBtn" class="danger" style="display:none">ゲーム終了（アウト）</button>
+      <button id="wakeBtn" class="secondary">画面スリープ防止をオン</button>
+    </div>
+    <div class="panel">
+      <h2>マップ</h2>
+      <div id="map"></div>
+      <p class="muted">地図は現在地の確認用です。表示される逃走者の位置は本人が共有を許可した場合のみ、概略位置で表示します。</p>
+    </div>
+    <div class="panel">
+      <h2>参加者</h2>
+      <div id="players">読み込み中…</div>
+    </div>
+    <button id="leaveBtn" class="secondary">ゲームから退出</button>
+  </section>
+  <footer>位置共有はいつでも停止できます。ゲーム終了後は退出してください。</footer>
+</main>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script type="module">
+  import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
+  import { getAuth, signInAnonymously } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
+  import {
+    getFirestore, doc, setDoc, updateDoc, deleteDoc, collection, query, where,
+    onSnapshot, serverTimestamp
+  } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
+
+  const $ = id => document.getElementById(id);
+  let firebaseConfig = null;
+  try {
+    const saved = localStorage.getItem("teamOnigokkoFirebaseConfig");
+    if (saved) firebaseConfig = JSON.parse(saved);
+  } catch (_) { firebaseConfig = null; }
+
+  function showConfigStatus() {
+    $("configStatus").textContent = firebaseConfig
+      ? "Firebase設定：保存済み（このスマホのブラウザ内）"
+      : "Firebase設定：未設定";
+    $("firebaseJson").value = firebaseConfig ? JSON.stringify(firebaseConfig, null, 2) : "";
+  }
+  showConfigStatus();
+
+  $("saveConfigBtn").onclick = () => {
+    try {
+      const parsed = JSON.parse($("firebaseJson").value);
+      const required = ["apiKey", "authDomain", "projectId", "appId"];
+      if (!parsed || required.some(k => typeof parsed[k] !== "string" || !parsed[k].trim())) {
+        throw new Error("apiKey / authDomain / projectId / appId が必要です。");
+      }
+      firebaseConfig = parsed;
+      localStorage.setItem("teamOnigokkoFirebaseConfig", JSON.stringify(parsed));
+      showConfigStatus();
+      alert("Firebase設定を保存しました。このスマホで次回開くときも使えます。");
+    } catch (e) {
+      alert("設定を読み取れませんでした。Firebaseの設定オブジェクト全体を正しいJSON形式で貼り付けてください。\n" + e.message);
+    }
+  };
+  let role = "hunter", uid, db, auth, room, playerRef, map, meMarker;
+  let watchId = null, wakeLock = null, unsubscribe = null, playersUnsub = null;
+  let selectedCoords = null, shareEnabled = false;
+  const markers = new Map();
+  let countdown = 180;
+
+  $("hunterBtn").onclick = () => chooseRole("hunter");
+  $("runnerBtn").onclick = () => chooseRole("runner");
+  function chooseRole(next) {
+    role = next;
+    $("hunterBtn").classList.toggle("selected", role === "hunter");
+    $("runnerBtn").classList.toggle("selected", role === "runner");
+  }
+
+  $("joinBtn").onclick = async () => {
+    const name = $("playerName").value.trim();
+    room = $("roomId").value.trim().toUpperCase();
+    if (!name || !room) return alert("プレイヤー名とルームIDを入力してください。");
+    if (!firebaseConfig) return alert("先にFirebase接続設定を保存してください。");
+    $("joinBtn").disabled = true;
+    try {
+      const app = initializeApp(firebaseConfig);
+      auth = getAuth(app);
+      db = getFirestore(app);
+      const credential = await signInAnonymously(auth);
+      uid = credential.user.uid;
+      playerRef = doc(db, "rooms", room, "players", uid);
+      await setDoc(playerRef, {
+        uid, name, role, status:"playing", sharing:false,
+        createdAt:serverTimestamp(), updatedAt:serverTimestamp()
+      });
+      $("join").style.display = "none";
+      $("game").style.display = "block";
+      $("rolePill").textContent = role === "hunter" ? "鬼" : "逃走者";
+      $("who").textContent = name + " さん";
+      $("shareBtn").style.display = role === "runner" ? "block" : "none";
+      $("outBtn").style.display = role === "runner" ? "block" : "none";
+      initMap();
+      startListeners();
+      startTimer();
+      locateSelf();
+    } catch (e) {
+      console.error(e);
+      alert("接続できませんでした。Firebase設定とFirestoreルールを確認してください。");
+      $("joinBtn").disabled = false;
+    }
+  };
+
+  function initMap() {
+    map = L.map("map").setView([35.6812,139.7671], 15);
+    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      maxZoom:19, attribution:'&copy; OpenStreetMap contributors'
+    }).addTo(map);
+    setTimeout(() => map.invalidateSize(), 200);
+  }
+
+  function locateSelf() {
+    if (!navigator.geolocation) { $("status").textContent = "この端末は位置情報に対応していません。"; return; }
+    navigator.geolocation.getCurrentPosition(pos => {
+      const {latitude,longitude} = pos.coords;
+      selectedCoords = [latitude,longitude];
+      map.setView(selectedCoords,16);
+      meMarker = L.circleMarker(selectedCoords,{radius:10,color:"#1d4ed8",fillOpacity:.9}).addTo(map).bindPopup("あなたの現在地");
+    }, () => {
+      $("status").textContent = "現在地を取得できません。ブラウザの位置情報許可を確認してください。";
+    }, {enableHighAccuracy:false, timeout:12000});
+  }
+
+  function startListeners() {
+    if (role === "runner") {
+      // 逃走者は逃走者の公開情報だけを購読。鬼のドキュメントは取得しない。
+      const runnersQuery = query(
+        collection(db, "rooms", room, "players"),
+        where("role", "==", "runner")
+      );
+      playersUnsub = onSnapshot(runnersQuery, snapshot => {
+        const runners = snapshot.docs.map(d => d.data());
+        renderPlayers(runners);
+        renderRunnerMarkers(runners);
+      }, err => $("status").textContent = "同期エラー: " + err.message);
+    } else {
+      // 鬼は自分自身の参加情報だけを購読し、他の参加者の位置情報を取得しない。
+      playersUnsub = onSnapshot(playerRef, snapshot => {
+        renderPlayers(snapshot.exists() ? [snapshot.data()] : []);
+      }, err => $("status").textContent = "同期エラー: " + err.message);
+    }
+  }
+
+  function renderPlayers(all) {
+    $("players").innerHTML = "";
+    all.forEach(p => {
+      const div = document.createElement("div");
+      div.className = "player";
+      const team = p.role === "hunter" ? "鬼" : "逃走者";
+      div.textContent = `${p.name || "プレイヤー"} — ${team} — ${p.status === "out" ? "ゲーム終了" : "参加中"}`;
+      $("players").appendChild(div);
+    });
+  }
+
+  function renderRunnerMarkers(all) {
+    // クエリ結果はFirestoreルールにより、鬼には逃走者の位置情報を読ませない設計。
+    // 表示対象は「逃走者」かつ本人が共有をオンにした概略位置のみ。
+    const visible = role === "runner" ? all.filter(p => p.role === "runner" && p.sharing && p.coarseLat != null && p.status === "playing") : [];
+    const visibleIds = new Set(visible.map(p => p.uid));
+    for (const [id, marker] of markers) if (!visibleIds.has(id)) { map.removeLayer(marker); markers.delete(id); }
+    visible.forEach(p => {
+      const coords = [p.coarseLat,p.coarseLng];
+      if (p.uid === uid) return;
+      if (markers.has(p.uid)) markers.get(p.uid).setLatLng(coords);
+      else markers.set(p.uid, L.circleMarker(coords,{radius:9,color:"#0f766e",fillOpacity:.8}).addTo(map).bindPopup("逃走者（概略位置）"));
+    });
+  }
+
+  $("shareBtn").onclick = async () => {
+    if (!shareEnabled) {
+      if (!confirm("約100m単位の位置を、同じルームの逃走者に共有します。鬼には共有されません。開始しますか？")) return;
+      if (!navigator.geolocation) return alert("位置情報に対応していません。");
+      shareEnabled = true;
+      $("shareBtn").textContent = "位置共有を停止";
+      $("shareNote").textContent = "位置共有中（概略位置）。停止はいつでもできます。";
+      watchId = navigator.geolocation.watchPosition(async pos => {
+        const lat = Math.round(pos.coords.latitude * 1000) / 1000;
+        const lng = Math.round(pos.coords.longitude * 1000) / 1000;
+        try { await updateDoc(playerRef,{sharing:true,coarseLat:lat,coarseLng:lng,updatedAt:serverTimestamp()}); }
+        catch(e) { console.error(e); }
+      }, err => {
+        $("shareNote").textContent = "位置を取得できません。ブラウザの位置情報許可を確認してください。";
+      }, {enableHighAccuracy:false, maximumAge:15000, timeout:15000});
+    } else {
+      stopSharing();
+    }
+  };
+
+  async function stopSharing() {
+    shareEnabled = false;
+    if (watchId !== null) navigator.geolocation.clearWatch(watchId);
+    watchId = null;
+    $("shareBtn").textContent = "逃走者同士の位置共有を開始";
+    $("shareNote").textContent = "位置共有は停止中です。";
+    try { await updateDoc(playerRef,{sharing:false,coarseLat:null,coarseLng:null,updatedAt:serverTimestamp()}); } catch(e) {}
+  }
+
+  $("outBtn").onclick = async () => {
+    if (!confirm("ゲームを終了しますか？")) return;
+    await stopSharing();
+    await updateDoc(playerRef,{status:"out",updatedAt:serverTimestamp()});
+    $("outBtn").disabled = true;
+    $("status").textContent = "ゲーム終了として記録しました。";
+  };
+
+  $("wakeBtn").onclick = async () => {
+    try {
+      if (!("wakeLock" in navigator)) return alert("このブラウザは画面スリープ防止に対応していません。");
+      wakeLock = await navigator.wakeLock.request("screen");
+      $("wakeBtn").textContent = "画面スリープ防止中（解除する）";
+      wakeLock.addEventListener("release", () => $("wakeBtn").textContent = "画面スリープ防止をオン");
+      $("wakeBtn").onclick = async () => { if (wakeLock) await wakeLock.release(); wakeLock = null; };
+    } catch(e) { alert("画面スリープ防止を開始できませんでした。"); }
+  };
+
+  function startTimer() {
+    setInterval(() => {
+      countdown = countdown <= 0 ? 180 : countdown - 1;
+      const m = String(Math.floor(countdown/60)).padStart(2,"0");
+      const s = String(countdown%60).padStart(2,"0");
+      $("timer").textContent = `次のイベントまで ${m}:${s}`;
+    },1000);
+  }
+
+  $("leaveBtn").onclick = async () => {
+    if (!confirm("ルームから退出しますか？")) return;
+    if (shareEnabled) await stopSharing();
+    if (playersUnsub) playersUnsub();
+    if (wakeLock) try { await wakeLock.release(); } catch(e) {}
+    try { await deleteDoc(playerRef); } catch(e) {}
+    if (map) map.remove();
+    $("game").style.display = "none";
+    $("join").style.display = "block";
+    $("joinBtn").disabled = false;
+    $("players").textContent = "";
+    markers.clear();
+  };
+
+  document.addEventListener("visibilitychange", async () => {
+    if (document.visibilityState === "visible" && wakeLock && wakeLock.released) {
+      try { wakeLock = await navigator.wakeLock.request("screen"); } catch(e) {}
+    }
+  });
+</script>
+</body>
+</html>
